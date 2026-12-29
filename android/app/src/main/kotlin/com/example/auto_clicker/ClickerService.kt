@@ -12,6 +12,8 @@ import android.os.Looper
 import android.view.*
 import android.view.accessibility.AccessibilityEvent
 import android.widget.*
+import android.text.InputType
+import org.json.JSONObject
 
 class Target(val from: TextView, val to: TextView?)
 
@@ -25,7 +27,8 @@ class ClickerService : AccessibilityService() {
     private val wm by lazy { getSystemService(WINDOW_SERVICE) as WindowManager }
     private val targets = mutableListOf<Target>()
     private var bar: LinearLayout? = null
-    private var play: TextView? = null
+    private var play: ImageView? = null
+    private var panel: View? = null
     private var running = false
     private var run = 0
 
@@ -104,36 +107,138 @@ class ClickerService : AccessibilityService() {
         mode = num("mode").toInt()
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = shape("#EEF0F9FF", 24)
-        }
-        fun button(icon: String, name: String, action: () -> Unit) = label(icon, 48).also {
-            it.setTextColor(Color.parseColor("#0369A1"))
-            it.contentDescription = name
-            it.setOnClickListener { action() }
-            box.addView(it)
-        }
-        play = button("▶", "تشغيل") { if (running) stop() else start() }
-        if (mode == 2) {
-            button("＋", "إضافة نقرة") { add(false) }
-            button("↝", "إضافة سحب") { add(true) }
-            button("－", "حذف") { removeLast() }
-        }
-        button("⚙", "الإعدادات") {
-            hide()
-            packageManager.getLaunchIntentForPackage(packageName)?.let {
-                startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            setPadding(dp(4), dp(6), dp(4), dp(6))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F00A0A0A"))
+                cornerRadius = dp(14).toFloat()
             }
         }
-        val move = button("✥", "تحريك") {}
-        button("✕", "إغلاق") { hide() }
-        button("⏻", "إيقاف الخدمة") { hide(); instance = null; disableSelf() }
+        fun button(icon: Int, name: String, action: () -> Unit) = ImageView(this).also {
+            it.setImageResource(icon)
+            it.setPadding(dp(9), dp(9), dp(9), dp(9))
+            it.contentDescription = name
+            it.setOnClickListener { action() }
+            box.addView(it, LinearLayout.LayoutParams(dp(46), dp(46)))
+        }
+        play = button(R.drawable.ic_play, "تشغيل") { if (running) stop() else start() }
+        if (mode == 2) {
+            button(R.drawable.ic_add, "إضافة نقرة") { add(false) }
+            button(R.drawable.ic_swipe, "إضافة سحب") { add(true) }
+            button(R.drawable.ic_remove, "حذف") { removeLast() }
+        }
+        button(R.drawable.ic_settings, "الإعدادات") { openPanel() }
+        val move = button(R.drawable.ic_move, "تحريك") {}
         wm.addView(box, params(0, dp(120)))
         drag(move, box)
         bar = box
         add(false)
     }
 
+    private fun closePanel() {
+        panel?.let { wm.removeView(it) }
+        panel = null
+    }
+
+    private fun openPanel() {
+        stop()
+        closePanel()
+        val ui = ContextThemeWrapper(this, android.R.style.Theme_Material)
+        val form = LinearLayout(ui).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setPadding(dp(20), dp(16), dp(20), dp(12))
+        }
+        fun title(value: String, size: Float = 18f, color: Int = Color.WHITE) =
+            TextView(ui).also {
+                it.text = value
+                it.textSize = size
+                it.setTextColor(color)
+                form.addView(it)
+            }
+        fun input(value: String, type: Int) = EditText(ui).also {
+            it.setText(value)
+            it.inputType = type
+            form.addView(it)
+        }
+        fun choices(names: List<String>, selected: Int) = RadioGroup(ui).also { group ->
+            names.forEachIndexed { i, name ->
+                group.addView(RadioButton(ui).apply { text = name; id = i + 1 })
+            }
+            group.check(selected + 1)
+            form.addView(group)
+        }
+        val factors = longArrayOf(1, 1000, 60000)
+        val unit = (config["unit"] as? Number)?.toInt() ?: 0
+        val number = InputType.TYPE_CLASS_NUMBER
+
+        title("الفاصل بين النقرات")
+        title("الحد الأدنى 40 مللي ثانية", 13f, Color.parseColor("#FFAB00"))
+        val interval = input("${num("interval") / factors[unit]}", number)
+        val units = choices(listOf("مللي ثانية", "ثانية", "دقيقة"), unit)
+        title("الإيقاف بعد")
+        val stopAfter = choices(
+            listOf("تشغيل بلا حدود", "مدة زمنية", "عدد الدورات"), num("stopMode").toInt())
+        val sec = num("seconds")
+        title("المدة (ساعة:دقيقة:ثانية)", 13f)
+        val time = input(
+            "%02d:%02d:%02d".format(java.util.Locale.US, sec / 3600, sec / 60 % 60, sec % 60),
+            InputType.TYPE_CLASS_DATETIME)
+        title("عدد الدورات", 13f)
+        val cycles = input("${num("cycles")}", number)
+
+        fun action(name: String, run: () -> Unit) = Button(ui).also {
+            it.text = name
+            it.setOnClickListener { run() }
+            form.addView(it)
+        }
+        action("حفظ") {
+            val u = units.checkedRadioButtonId - 1
+            var value = interval.text.toString().toLongOrNull() ?: 100L
+            value = value.coerceIn(if (u == 0) 40L else 1L, 3600000L)
+            val seconds = time.text.toString().split(":")
+                .fold(0L) { total, part -> total * 60 + (part.toLongOrNull() ?: 0L) }
+            val changes = mapOf<String, Any>(
+                "unit" to u,
+                "stopMode" to stopAfter.checkedRadioButtonId - 1,
+                "seconds" to seconds.coerceAtLeast(1L),
+                "cycles" to (cycles.text.toString().toLongOrNull() ?: 1L).coerceAtLeast(1L))
+            config = config + changes + ("interval" to value * factors[u])
+            persist(changes + ("interval" to value))
+            closePanel()
+        }
+        action("إلغاء") { closePanel() }
+        action("إغلاق اللوحة") { hide() }
+        action("إيقاف الخدمة") { hide(); instance = null; disableSelf() }
+
+        val scroll = ScrollView(ui).apply {
+            background = shape("#FF424242", 8)
+            addView(form)
+        }
+        val lp = params(0, 0).apply {
+            width = dp(320)
+            height = (resources.displayMetrics.heightPixels * 0.8).toInt()
+            gravity = Gravity.CENTER
+            flags = WindowManager.LayoutParams.FLAG_DIM_BEHIND
+            dimAmount = 0.6f
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        }
+        wm.addView(scroll, lp)
+        panel = scroll
+    }
+
+    // يحفظ في نفس مخزن shared_preferences الذي يقرأه Flutter
+    private fun persist(changes: Map<String, Any>) {
+        val prefs = getSharedPreferences("FlutterSharedPreferences", MODE_PRIVATE)
+        val key = "flutter.config$mode"
+        val base = prefs.getString(key, null)?.let { JSONObject(it) } ?: JSONObject().also { j ->
+            listOf("name", "swipe").forEach { j.put(it, config[it]) }
+        }
+        changes.forEach { base.put(it.key, it.value) }
+        prefs.edit().putString(key, base.toString()).apply()
+    }
+
     fun hide() {
+        closePanel()
         stop()
         while (targets.isNotEmpty()) removeLast()
         bar?.let { wm.removeView(it) }
@@ -152,7 +257,7 @@ class ClickerService : AccessibilityService() {
     private fun start() {
         if (targets.isEmpty()) return
         running = true
-        play?.text = "⏸"
+        play?.setImageResource(R.drawable.ic_pause)
         setTouchable(false)
         val id = ++run
         handler.postDelayed({ step(id, 0, 0) }, 300)
@@ -165,7 +270,7 @@ class ClickerService : AccessibilityService() {
         running = false
         run++
         handler.removeCallbacksAndMessages(null)
-        play?.text = "▶"
+        play?.setImageResource(R.drawable.ic_play)
         setTouchable(true)
     }
 

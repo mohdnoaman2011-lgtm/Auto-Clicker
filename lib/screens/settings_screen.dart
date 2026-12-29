@@ -1,42 +1,101 @@
 import 'package:flutter/material.dart';
-import '../models/click_point.dart';
+import '../models/click_config.dart';
 import '../widgets/glass.dart';
 
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key, required this.point, required this.number});
+  const SettingsScreen({super.key, required this.mode});
 
-  final ClickPoint point;
-  final int number;
+  final int mode;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  ClickPoint get p => widget.point;
+  ClickConfig? c;
 
-  // كل ضغطة تنتقل إلى القيمة التالية
-  int _next(List<int> options, int current) =>
-      options[(options.indexOf(current) + 1) % options.length];
+  @override
+  void initState() {
+    super.initState();
+    ClickConfig.load('config${widget.mode}')
+        .then((v) => setState(() => c = v));
+  }
+
+  Widget _field(String label, String value, ValueChanged<String> onChanged,
+          {bool number = true}) =>
+      Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: GlassCard(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            child: TextFormField(
+              key: ValueKey('$label${identityHashCode(c)}'),
+              initialValue: value,
+              keyboardType: number ? TextInputType.number : null,
+              decoration: InputDecoration(labelText: label),
+              onChanged: onChanged,
+            ),
+          ),
+        ),
+      );
+
+  Widget _stop(int v, String label) => SettingRow(
+      label, c!.stopMode == v ? '◉' : '○',
+      onTap: () => setState(() => c!.stopMode = v));
+
+  Future<void> _load() async {
+    final all = await ClickConfig.saved();
+    if (!mounted) return;
+    final name = await showDialog<String>(
+      context: context,
+      builder: (d) => SimpleDialog(title: const Text('الإعدادات المحفوظة'), children: [
+        if (all.isEmpty)
+          const Padding(padding: EdgeInsets.all(24), child: Text('لا يوجد')),
+        for (final k in all.keys)
+          SimpleDialogOption(
+              onPressed: () => Navigator.pop(d, k), child: Text(k)),
+      ]),
+    );
+    if (name != null) setState(() => c = ClickConfig.fromMap(all[name]));
+  }
+
+  Future<void> _save() async {
+    c!.interval = c!.interval.clamp(50, 3600000);
+    c!.swipe = c!.swipe.clamp(50, 10000);
+    await c!.save('config${widget.mode}');
+    final all = await ClickConfig.saved();
+    all[c!.name] = c!.toMap();
+    await ClickConfig.writeSaved(all);
+    if (mounted) Navigator.pop(context);
+  }
 
   @override
   Widget build(BuildContext context) => GlassScaffold(
-        title: 'إعدادات النقطة',
-        subtitle: 'النقطة ${widget.number}',
-        child: Column(children: [
-          SettingRow('الفاصل الزمني', '${p.intervalMs} مللي ثانية',
-              onTap: () => setState(() =>
-                  p.intervalMs = _next([100, 250, 500, 1000], p.intervalMs))),
-          SettingRow('مدة الضغط', '${p.holdMs} مللي ثانية',
-              onTap: () =>
-                  setState(() => p.holdMs = _next([10, 50, 100], p.holdMs))),
-          SettingRow('عدد التكرارات', p.repeat == 0 ? 'بلا حدود' : '${p.repeat}',
-              onTap: () =>
-                  setState(() => p.repeat = _next([0, 10, 100], p.repeat))),
-          SettingRow('تغيير عشوائي للموقع', p.randomize ? 'مفعّل' : 'متوقف',
-              onTap: () => setState(() => p.randomize = !p.randomize)),
-          const Spacer(),
-          GradientButton('تم', onPressed: () => Navigator.pop(context)),
-        ]),
+        title: 'الإعدادات',
+        subtitle: widget.mode == 1 ? 'النقطة الواحدة' : 'النقاط المتعددة',
+        child: c == null
+            ? const Center(child: CircularProgressIndicator())
+            : ListView(children: [
+                _field('اسم الإعداد', c!.name, (v) => c!.name = v,
+                    number: false),
+                SettingRow('تحميل إعداد محفوظ', '‹', onTap: _load),
+                _field('الفاصل الزمني (مللي ثانية)', '${c!.interval}',
+                    (v) => c!.interval = int.tryParse(v) ?? 500),
+                if (widget.mode == 2)
+                  _field('مدة السحب (مللي ثانية)', '${c!.swipe}',
+                      (v) => c!.swipe = int.tryParse(v) ?? 300),
+                const Text('الإيقاف بعد'),
+                const SizedBox(height: 8),
+                _stop(0, 'تشغيل بلا حدود'),
+                _stop(1, 'مدة زمنية'),
+                if (c!.stopMode == 1)
+                  _field('المدة بالثواني', '${c!.seconds}',
+                      (v) => c!.seconds = int.tryParse(v) ?? 300),
+                _stop(2, 'عدد الدورات'),
+                if (c!.stopMode == 2)
+                  _field('الدورات', '${c!.cycles}',
+                      (v) => c!.cycles = int.tryParse(v) ?? 10),
+                GradientButton('حفظ', onPressed: _save),
+              ]),
       );
 }

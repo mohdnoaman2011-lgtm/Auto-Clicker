@@ -17,18 +17,14 @@ class MainActivity : FlutterActivity() {
                         startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                         result.success(null)
                     }
+                    "activeMode" -> result.success(ClickerService.instance?.mode ?: 0)
+                    "hide" -> {
+                        ClickerService.instance?.hide()
+                        result.success(null)
+                    }
                     "show" -> {
-                        val list = call.arguments<List<Map<String, Any>>>()!!.map {
-                            Point(
-                                (it["interval"] as Number).toLong(),
-                                (it["hold"] as Number).toLong(),
-                                (it["repeat"] as Number).toInt(),
-                                it["randomize"] as Boolean
-                            )
-                        }
-                        val service = ClickerService.instance
-                        service?.show(list)
-                        result.success(service != null)
+                        ClickerService.instance?.show(call.arguments<Map<String, Any>>()!!)
+                        result.success(null)
                     }
                     else -> result.notImplemented()
                 }
